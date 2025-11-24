@@ -1,0 +1,117 @@
+# Manual AWS ECS Deployment - Quick Command Reference
+# Copy and paste these commands one by one
+
+# ================================
+# STEP 1: CREATE ECR REPOSITORY
+# ================================
+aws ecr create-repository --repository-name user-registration-app --region us-east-1
+
+# ================================
+# STEP 2: PUSH IMAGE TO ECR
+# ================================
+# Get your account ID (save this!)
+aws sts get-caller-identity --query Account --output text
+
+# Set variables (replace with your account ID)
+set AWS_ACCOUNT_ID=YOUR_ACCOUNT_ID_HERE
+set AWS_REGION=us-east-1
+
+# Login to ECR
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin %AWS_ACCOUNT_ID%.dkr.ecr.us-east-1.amazonaws.com
+
+# Tag image
+docker tag user-registration-app:latest %AWS_ACCOUNT_ID%.dkr.ecr.us-east-1.amazonaws.com/user-registration-app:latest
+
+# Push image
+docker push %AWS_ACCOUNT_ID%.dkr.ecr.us-east-1.amazonaws.com/user-registration-app:latest
+
+# ================================
+# STEP 3: CREATE IAM ROLE
+# ================================
+# Create trust policy file first (save as task-execution-trust-policy.json):
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+    "Action": "sts:AssumeRole"
+  }]
+}
+
+# Create role
+aws iam create-role --role-name ecsTaskExecutionRole --assume-role-policy-document file://task-execution-trust-policy.json
+
+# Attach policy
+aws iam attach-role-policy --role-name ecsTaskExecutionRole --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+# ================================
+# STEP 4: CREATE LOG GROUP
+# ================================
+aws logs create-log-group --log-group-name /ecs/user-registration-app --region us-east-1
+
+# ================================
+# STEP 5: CREATE ECS CLUSTER
+# ================================
+aws ecs create-cluster --cluster-name user-registration-cluster --region us-east-1
+
+# ================================
+# STEP 6: CREATE TASK DEFINITION
+# ================================
+# Create task-definition.json first (replace YOUR_ACCOUNT_ID with your actual account ID)
+# Then register it:
+aws ecs register-task-definition --cli-input-json file://task-definition.json --region us-east-1
+
+# ================================
+# STEP 7: SETUP NETWORKING
+# ================================
+# Get default VPC
+aws ec2 describe-vpcs --filters "Name=isDefault,Values=true" --query "Vpcs[0].VpcId" --output text --region us-east-1
+set VPC_ID=YOUR_VPC_ID_HERE
+
+# Get subnet
+aws ec2 describe-subnets --filters "Name=vpc-id,Values=%VPC_ID%" --query "Subnets[0].SubnetId" --output text --region us-east-1
+set SUBNET_ID=YOUR_SUBNET_ID_HERE
+
+# Create security group
+aws ec2 create-security-group --group-name user-registration-sg --description "Security group for user registration app" --vpc-id %VPC_ID% --region us-east-1
+set SG_ID=YOUR_SG_ID_HERE
+
+# Allow port 3000
+aws ec2 authorize-security-group-ingress --group-id %SG_ID% --protocol tcp --port 3000 --cidr 0.0.0.0/0 --region us-east-1
+
+# ================================
+# STEP 8: RUN TASK
+# ================================
+aws ecs run-task --cluster user-registration-cluster --launch-type FARGATE --task-definition user-registration-app --network-configuration "awsvpcConfiguration={subnets=[%SUBNET_ID%],securityGroups=[%SG_ID%],assignPublicIp=ENABLED}" --region us-east-1
+
+# ================================
+# STEP 9: GET PUBLIC IP
+# ================================
+# List tasks
+aws ecs list-tasks --cluster user-registration-cluster --region us-east-1
+
+# Get task details (replace TASK_ARN)
+aws ecs describe-tasks --cluster user-registration-cluster --tasks TASK_ARN --region us-east-1
+
+# Get ENI ID from above output, then get public IP
+aws ec2 describe-network-interfaces --network-interface-ids ENI_ID --query "NetworkInterfaces[0].Association.PublicIp" --output text --region us-east-1
+
+# ================================
+# STEP 10: VIEW LOGS
+# ================================
+aws logs tail /ecs/user-registration-app --follow --region us-east-1
+
+# ================================
+# STEP 11: STOP TASK (when done)
+# ================================
+aws ecs stop-task --cluster user-registration-cluster --task TASK_ID --region us-east-1
+
+# ================================
+# CLEANUP (Delete everything)
+# ================================
+aws ecs stop-task --cluster user-registration-cluster --task TASK_ID --region us-east-1
+aws ecs delete-cluster --cluster user-registration-cluster --region us-east-1
+aws ecr delete-repository --repository-name user-registration-app --force --region us-east-1
+aws ec2 delete-security-group --group-id %SG_ID% --region us-east-1
+aws logs delete-log-group --log-group-name /ecs/user-registration-app --region us-east-1
+
